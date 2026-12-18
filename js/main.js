@@ -1497,6 +1497,226 @@
   }
 
   /* -------------------------------------------------------
+     Klikbare lijst die foto's en kleur wisselt (Work, Our
+     story)
+
+     Was een lijst die meeliep met de scroll; nu kies je zelf
+     (feedback Sjoerd, dec 2026). Alles staat in Webflow als
+     data-attributen, zodat er zonder code een item bij kan:
+
+       [data-switch]             de sectie
+       [data-switch-slot]        een foto die meewisselt, in
+                                 volgorde van de opmaak
+       [data-switch-item]        een item in de lijst, met:
+         data-switch-theme       dark, light, butter of wine
+         data-switch-images      URL's, met spaties ertussen,
+                                 één per slot in dezelfde
+                                 volgorde
+         data-switch-alts        alt-teksten, gescheiden door |
+
+     Het eerste item (of het item met is-active) is de
+     beginstand en hoort overeen te komen met wat er in de
+     Designer staat: zonder JS is de sectie gewoon de lijst
+     met die foto's.
+
+     De lijst wordt een tablist: pijltjes springen naar het
+     volgende item en kiezen het meteen, Enter en spatie
+     kiezen ook. De sectie krijgt de kleuren van het item als
+     variabelen op de sectie zelf (die heeft in Webflow een
+     eigen variabelenmodus, dus het thema op <html> komt daar
+     niet binnen), en de pagina eromheen loopt via het thema
+     mee zolang de sectie het midden van het scherm bedekt.
+     De foto's doen een crossfade: een kopie met het nieuwe
+     beeld vervaagt erover, daarna neemt het origineel het
+     over. Alle beelden worden vooraf geladen.
+     ------------------------------------------------------- */
+  var SWITCH_FADE = 0.6;
+  /* Benadert cubic-bezier(0.22, 1, 0.36, 1), de curve van de
+     themawissel in de CSS (600ms), zodat foto en kleur gelijk
+     oplopen met de pagina eromheen. */
+  var SWITCH_EASE = 'power3.out';
+
+  function initSwitch() {
+    var gsap = window.gsap;
+    var ScrollTrigger = window.ScrollTrigger;
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-switch]'), function (section, n) {
+      var items = section.querySelectorAll('[data-switch-item]');
+      var slots = section.querySelectorAll('[data-switch-slot]');
+      if (!items.length) return;
+
+      var data = Array.prototype.map.call(items, function (item) {
+        return {
+          theme: item.getAttribute('data-switch-theme') || 'dark',
+          images: (item.getAttribute('data-switch-images') || '').split(/\s+/).filter(Boolean),
+          alts: (item.getAttribute('data-switch-alts') || '').split('|'),
+        };
+      });
+
+      /* Vooraf laden, zodat de wissel niet op het netwerk
+         hoeft te wachten. Pas na de eerste paint, het zijn
+         beelden die je pas ziet als je klikt. */
+      window.setTimeout(function () {
+        data.forEach(function (d) {
+          d.images.forEach(function (src) {
+            var img = new Image();
+            img.src = src;
+          });
+        });
+      }, 1500);
+
+      var list = items[0].parentNode;
+      list.setAttribute('role', 'tablist');
+      if (!list.hasAttribute('aria-label')) {
+        list.setAttribute('aria-label', section.getAttribute('data-switch') || 'Choose');
+      }
+
+      var panelId = section.id || 'switch-' + (n + 1);
+      if (!section.id) section.id = panelId;
+
+      var index = -1;
+      var inView = false;
+
+      function setColors(theme, animate) {
+        var to = {
+          '--color--background': themeColor(theme, 'bg'),
+          '--color--text-main': themeColor(theme, 'text'),
+          '--color--border': themeColor(theme, 'border'),
+        };
+        if (gsap && animate && !reduced) {
+          gsap.to(section, Object.assign({ duration: SWITCH_FADE, ease: SWITCH_EASE, overwrite: 'auto' }, to));
+        } else {
+          Object.keys(to).forEach(function (k) { section.style.setProperty(k, to[k]); });
+        }
+      }
+
+      function swapImage(slot, src, alt, animate) {
+        if (!src) return;
+        if (alt !== undefined && alt !== '') slot.alt = alt;
+        if (slot.getAttribute('src') === src) return;
+
+        if (!gsap || !animate || reduced) {
+          slot.removeAttribute('srcset');
+          slot.removeAttribute('sizes');
+          slot.src = src;
+          return;
+        }
+
+        /* Kopie op exact dezelfde plek en maat, met het nieuwe
+           beeld, die eroverheen vervaagt. */
+        var top = slot.cloneNode(false);
+        top.removeAttribute('srcset');
+        top.removeAttribute('sizes');
+        top.removeAttribute('data-switch-slot');
+        top.setAttribute('aria-hidden', 'true');
+        top.alt = '';
+        top.src = src;
+        top.style.position = 'absolute';
+        top.style.top = slot.offsetTop + 'px';
+        top.style.left = slot.offsetLeft + 'px';
+        top.style.width = slot.offsetWidth + 'px';
+        top.style.height = slot.offsetHeight + 'px';
+        top.style.margin = '0';
+        top.style.opacity = '0';
+        top.style.pointerEvents = 'none';
+        slot.parentNode.insertBefore(top, slot.nextSibling);
+
+        var ready = top.decode ? top.decode().catch(function () {}) : Promise.resolve();
+        ready.then(function () {
+          gsap.to(top, {
+            opacity: 1,
+            duration: SWITCH_FADE,
+            ease: SWITCH_EASE,
+            onComplete: function () {
+              slot.removeAttribute('srcset');
+              slot.removeAttribute('sizes');
+              slot.src = src;
+              var done = slot.decode ? slot.decode().catch(function () {}) : Promise.resolve();
+              done.then(function () {
+                if (top.parentNode) top.parentNode.removeChild(top);
+              });
+            },
+          });
+        });
+      }
+
+      function select(i, opts) {
+        opts = opts || {};
+        if (i === index && !opts.force) return;
+        index = i;
+        var d = data[i];
+
+        Array.prototype.forEach.call(items, function (item, j) {
+          var on = j === i;
+          item.classList.toggle('is-active', on);
+          item.setAttribute('aria-selected', on ? 'true' : 'false');
+          item.setAttribute('tabindex', on ? '0' : '-1');
+        });
+
+        setColors(d.theme, opts.animate);
+
+        /* Bij laden staan de foto's van het eerste item er al
+           (met hun srcset uit Webflow); die blijven staan. */
+        if (!opts.initial) {
+          Array.prototype.forEach.call(slots, function (slot, j) {
+            swapImage(slot, d.images[j], d.alts[j], opts.animate);
+          });
+        }
+
+        if (inView) {
+          themeOverride = d.theme;
+          syncTheme();
+        }
+
+        if (opts.focus) items[i].focus();
+      }
+
+      Array.prototype.forEach.call(items, function (item, i) {
+        item.setAttribute('role', 'tab');
+        item.setAttribute('aria-controls', panelId);
+
+        item.addEventListener('click', function () {
+          select(i, { animate: true });
+        });
+
+        item.addEventListener('keydown', function (e) {
+          var next = null;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (i + 1) % items.length;
+          if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (i - 1 + items.length) % items.length;
+          if (e.key === 'Home') next = 0;
+          if (e.key === 'End') next = items.length - 1;
+          if (next !== null) {
+            e.preventDefault();
+            select(next, { animate: true, focus: true });
+          } else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            select(i, { animate: true });
+          }
+        });
+      });
+
+      var first = section.querySelector('[data-switch-item].is-active');
+      var start = first ? Array.prototype.indexOf.call(items, first) : 0;
+      select(start, { force: true, initial: true, animate: false });
+
+      /* Zolang de sectie het midden bedekt bepaalt hij het
+         thema van de pagina (rail, achtergrond eromheen). */
+      if (ScrollTrigger) {
+        ScrollTrigger.create({
+          trigger: section,
+          start: THEME_SWITCH,
+          end: 'bottom 50%',
+          onToggle: function (self) {
+            inView = self.isActive;
+            themeOverride = inView ? data[index].theme : null;
+            syncTheme();
+          },
+        });
+      }
+    });
+  }
+
+  /* -------------------------------------------------------
      Tabs
 
      Een `[data-tabs]`-rij met `[data-tab]`-knoppen, elk met
@@ -1940,6 +2160,7 @@
     initOpenStatus();
     initAccordion();
     initFeatureList();
+    initSwitch();
     initTabs();
     initStatementHeadings();
     initStatementStack();
