@@ -270,12 +270,16 @@
      De kop rolt om: onder elk regelvenster staat de stapel
      met alle varianten, en die schuift per dia precies één
      regelhoogte omhoog.
+
+     Bediening met klikken, niet met scrollen (feedback
+     Sjoerd, dec 2026): met een Apple-muis schoot de
+     vastgepinde slider te snel door en sprong de kleur. Nu
+     scrolt de pagina er gewoon langs. Wisselen gaat met de
+     pijlen (`data-slider-prev` / `data-slider-next`), de
+     tabs, de pijltjestoetsen en vegen op touch. Hij loopt
+     rond: na de laatste dia komt de eerste weer, net als
+     de rij dia's rechts al suggereert.
      ------------------------------------------------------- */
-  /* Hoeveel schermhoogte je per dia scrollt. Samen bepalen
-     ze hoe lang de slider vast in beeld blijft: bij vier
-     dia's is 0,3 iets meer dan één scherm in totaal, dus
-     een korte veeg wisselt al.                          */
-  var SLIDE_SCROLL = 0.3;
 
   /* schaal en verschuiving per plek in de rij, afgeleid van
      802 / 527 / 367 breed op x 720 / 1526 / 1958 */
@@ -379,6 +383,11 @@
 
       Array.prototype.forEach.call(tabs, function (tab, i) {
         tab.classList.toggle('is-active', i === index);
+        tab.setAttribute('aria-pressed', i === index ? 'true' : 'false');
+      });
+
+      Array.prototype.forEach.call(slides, function (slide, i) {
+        slide.setAttribute('aria-hidden', i === index ? 'false' : 'true');
       });
     }
 
@@ -417,16 +426,14 @@
       if (next === index) return;
 
       index = next;
-      if (pinned) {
+      if (inView) {
         themeOverride = copy[index].theme;
         syncTheme();
       }
       layout(animate !== false);
       swapCopy(animate !== false);
 
-      /* De streep telt de dia's af in stappen. Meelopen met
-         de scroll zou suggereren dat je ergens middenin kunt
-         staan, en dat kan niet meer: er wordt gesnapt.   */
+      /* De streep telt de dia's af in stappen. */
       if (progress) {
         gsap.to(progress, {
           scaleX: (index + 1) / count,
@@ -437,9 +444,20 @@
       }
     }
 
-    /* Alleen zolang hij vastgepind staat bepaalt de slider
-       het thema; daarbuiten doen de secties dat. */
-    var pinned = false;
+    /* Alleen zolang de sectie het midden van het scherm
+       bedekt bepaalt de slider het thema; daarbuiten doen de
+       secties dat. Zo loopt de kleur per klik mee (de
+       themaclass heeft een overgang van 600ms) en neemt de
+       volgende sectie het daarna gewoon over.            */
+    var inView = false;
+
+    /* Toetsenbord- en schermlezerhulp: de actieve dia is de
+       enige die meetelt, de tekst wordt voorgelezen als hij
+       wisselt. */
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-roledescription', 'carousel');
+    if (!el.hasAttribute('aria-label')) el.setAttribute('aria-label', 'Your day at Megan');
+    if (body) body.setAttribute('aria-live', 'polite');
 
     goTo(0, false);
 
@@ -449,80 +467,77 @@
       layout(false);
     });
 
-    if (!ScrollTrigger) return;
+    function prev() { goTo(index - 1); }
+    function next() { goTo(index + 1); }
 
-    var st;
-    var snapTimer;
-    var snapping = false;
+    /* Pijlen. Staan ze niet in de opmaak (oudere Webflow-
+       versie), dan werkt de rest gewoon: tabs, toetsen en
+       vegen. De rij met pijlen staat in Webflow verborgen tot
+       dit script `is-ready` zet, zodat er zonder script geen
+       dode knoppen staan. */
+    var prevBtn = el.querySelector('[data-slider-prev]');
+    var nextBtn = el.querySelector('[data-slider-next]');
+    var controls = el.querySelector('[data-slider-controls]');
+    if (prevBtn) prevBtn.addEventListener('click', prev);
+    if (nextBtn) nextBtn.addEventListener('click', next);
+    if (controls) controls.classList.add('is-ready');
 
-    function centerOf(i) {
-      return st.start + ((i + 0.5) / count) * (st.end - st.start);
-    }
-
-    function scrollToSlide(i) {
-      snapping = true;
-      var target = centerOf(i);
-      var done = function () {
-        snapping = false;
-      };
-
-      if (app.lenis) app.lenis.scrollTo(target, { duration: 0.4, onComplete: done });
-      else {
-        window.scrollTo({ top: target, behavior: 'smooth' });
-        window.setTimeout(done, 500);
-      }
-    }
-
-    /* Snappen zodra je stopt met scrollen, zodat één veeg
-       precies één dia opschuift in plaats van ergens
-       halverwege te blijven staan.
-
-       Bewust niet ScrollTrigger's eigen `snap`: die schrijft
-       rechtstreeks naar de scrollpositie, en Lenis doet dat
-       elk frame ook. Die twee gaan dan vechten. Lenis mag
-       het hier dus zelf uitvoeren.                       */
-    function queueSnap(self) {
-      if (snapping) return;
-      window.clearTimeout(snapTimer);
-      snapTimer = window.setTimeout(function () {
-        if (!self.isActive || snapping) return;
-        scrollToSlide(index);
-      }, 120);
-    }
-
-    /* De slider blijft in beeld staan terwijl je erdoorheen
-       scrollt; de scrollpositie bepaalt welke dia er staat.
-       Vandaar een pin met een lengte van een aantal
-       schermhoogtes per dia, in plaats van een timer.    */
-    st = ScrollTrigger.create({
-      trigger: section,
-      pin: true,
-      start: 'top top',
-      end: function () {
-        return '+=' + count * SLIDE_SCROLL * window.innerHeight;
-      },
-      invalidateOnRefresh: true,
-      onUpdate: function (self) {
-        var i = Math.floor(self.progress * count);
-        if (i > count - 1) i = count - 1;
-        if (i < 0) i = 0;
-        goTo(i);
-
-        if (!reduced) queueSnap(self);
-      },
-      onToggle: function (self) {
-        pinned = self.isActive;
-        themeOverride = pinned ? copy[index].theme : null;
-        syncTheme();
-      },
-    });
-
-    /* Op een tab klikken scrollt naar het midden van die
-       dia, zodat de pin op de goede plek uitkomt.        */
+    /* Tabs: klikken, en Enter of spatie, want in Webflow zijn
+       het divs met role="button". */
     Array.prototype.forEach.call(tabs, function (tab, i) {
       tab.addEventListener('click', function () {
-        scrollToSlide(i);
+        goTo(i);
       });
+      tab.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          goTo(i);
+        }
+      });
+    });
+
+    /* Pijltjestoetsen zolang de focus in de slider staat. */
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        prev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        next();
+      }
+    });
+
+    /* Vegen op touch: alleen een duidelijk horizontale veeg
+       telt, verticaal blijft gewoon de pagina scrollen. */
+    var stage = el.querySelector('.slider_stage') || el;
+    var touchX = null;
+    var touchY = null;
+    stage.style.touchAction = 'pan-y';
+    stage.addEventListener('touchstart', function (e) {
+      touchX = e.touches[0].clientX;
+      touchY = e.touches[0].clientY;
+    }, { passive: true });
+    stage.addEventListener('touchend', function (e) {
+      if (touchX === null) return;
+      var dx = e.changedTouches[0].clientX - touchX;
+      var dy = e.changedTouches[0].clientY - touchY;
+      touchX = touchY = null;
+      if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy)) return;
+      if (dx < 0) next();
+      else prev();
+    }, { passive: true });
+
+    if (!ScrollTrigger) return;
+
+    ScrollTrigger.create({
+      trigger: section,
+      start: 'top 50%',
+      end: 'bottom 50%',
+      onToggle: function (self) {
+        inView = self.isActive;
+        themeOverride = inView ? copy[index].theme : null;
+        syncTheme();
+      },
     });
   }
 
@@ -853,14 +868,14 @@
         if (!to) release(false);
         tween = gsap.to(proxy, {
           p: to,
-          duration: to ? 1.1 : 0.6,
+          duration: to ? 1.6 : 0.6,   /* was 1,1: mocht rustiger (feedback Sjoerd, dec 2026) */
           ease: to ? 'power3.out' : 'power2.inOut',
           onUpdate: paint,
           onComplete: function () { if (to) release(true); },
         });
         /* De carrousel mag al lopen als het uitwaaieren nog
            afrondt; dat oogt als één doorgaande beweging. */
-        if (to) gsap.delayedCall(0.55, function () {
+        if (to) gsap.delayedCall(0.8, function () {
           if (proxy.p > 0.5) release(true);
         });
       }
@@ -1184,19 +1199,16 @@
      naar boven weer terug — de richting keert vanzelf om,
      zonder dat er iets omgezet hoeft te worden.
 
-     De baan draagt de zin COPIES keer. Er schuift precies
-     één kopie voorbij, oftewel 1/COPIES van de baan, dus het
-     eindbeeld is gelijk aan het beginbeeld en de tekst kan
-     onderweg niet opraken.
+     De baan draagt de zin COPIES keer, zodat de tekst
+     onderweg niet kan opraken.
 
      Alle koppen gaan dezelfde kant op, naar links, zoals in
      het Figma-prototype. Tegen elkaar in oogde het te
      chaotisch (feedback 13 nov 2026). Zet STATEMENT_ALTERNATE
      op true om weer om en om te laten lopen.
 
-     De reis loopt van een
-     halve kopie tot anderhalve kopie: nooit voorbij de rand
-     van de baan, en altijd met tekst die aan beide kanten van
+     De reis ligt rond één kopie, STATEMENT_TRAVEL breed:
+     nooit voorbij de rand van de baan, en altijd met tekst die aan beide kanten van
      het scherm afloopt in plaats van netjes bij het eerste
      woord te beginnen.
 
@@ -1208,6 +1220,17 @@
      ------------------------------------------------------- */
   var STATEMENT_ALTERNATE = false;
 
+  /* Hoeveel kopieën van de zin er voorbijschuiven terwijl de
+     sectie in beeld is. Was 1: met 0,46 px per gescrolde
+     pixel reageerde hij te snel (feedback Sjoerd, dec 2026).
+     De carrousel onderaan de homepage is de maat: die gaat
+     met muiswiel gemeten zo'n 0,28 px per gescrolde pixel,
+     en met 0,6 zit de zin daar ook. STATEMENT_SCRUB laat hem een fractie
+     naijlen, zodat een ruk aan het wiel niet meteen een ruk
+     in de tekst is.                                       */
+  var STATEMENT_TRAVEL = 0.6;
+  var STATEMENT_SCRUB = 0.8; /* seconden naloop */
+
   function initStatementHeadings() {
     var ScrollTrigger = window.ScrollTrigger;
     if (!ScrollTrigger) return;
@@ -1216,9 +1239,10 @@
     var step = 100 / COPIES;
 
     /* De twee uiteinden van de reis. Naar links is `near` →
-       `far`, naar rechts precies andersom. */
-    var near = -step / 2;
-    var far = -step * 1.5;
+       `far`, naar rechts precies andersom. Rond het midden
+       van de baan, zodat er aan beide kanten tekst afloopt. */
+    var near = -step * (1 - STATEMENT_TRAVEL / 2);
+    var far = -step * (1 + STATEMENT_TRAVEL / 2);
 
     var tracks = document.querySelectorAll('[data-statement-track]');
 
@@ -1245,7 +1269,7 @@
             trigger: section,
             start: 'clamp(top bottom)',
             end: 'clamp(bottom top)',
-            scrub: true,
+            scrub: STATEMENT_SCRUB,
           },
         }
       );
